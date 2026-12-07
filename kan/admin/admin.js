@@ -5,7 +5,7 @@
   var saveStatus = document.querySelector("#saveStatus");
   var preview = document.querySelector("#previewFrame");
   var returnTo = new URLSearchParams(location.search).get("next");
-  if (returnTo && !returnTo.startsWith("/portfolio/") && !returnTo.startsWith("/kan/")) returnTo = null;
+  if (returnTo && !returnTo.startsWith("/zuopin/") && !returnTo.startsWith("/kan/")) returnTo = null;
 
   function api(url, options) {
     return fetch(url, Object.assign({ credentials: "same-origin" }, options || {})).then(function (response) {

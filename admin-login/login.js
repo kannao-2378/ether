@@ -4,8 +4,8 @@
   var title = document.getElementById("loginTitle");
   var button = document.getElementById("submitButton");
   var status = document.getElementById("status");
-  var next = new URLSearchParams(location.search).get("next") || "/portfolio/admin/";
-  if (!next.startsWith("/portfolio/") && !next.startsWith("/kan/")) next = "/portfolio/admin/";
+  var next = new URLSearchParams(location.search).get("next") || "/zuopin/admin/";
+  if (!next.startsWith("/zuopin/") && !next.startsWith("/kan/")) next = "/zuopin/admin/";
   var endpoint = "/api/admin/login";
 
   function api(url, options) {

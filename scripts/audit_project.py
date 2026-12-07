@@ -45,6 +45,11 @@ def resolve_local(source: Path, raw: str, base: Path | None = None) -> Path | No
     path = unquote(urlsplit(raw).path)
     if not path or path == "/":
         return None
+    # /zuopin/ is an Nginx alias for the portfolio directory in production.
+    if path == "/zuopin":
+        return (ROOT / "portfolio").resolve()
+    if path.startswith("/zuopin/"):
+        return (ROOT / "portfolio" / path[len("/zuopin/"):]).resolve()
     target = ROOT / path.lstrip("/") if path.startswith("/") else (base or reference_base(source)) / path
     return target.resolve()
 

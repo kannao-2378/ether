@@ -1,6 +1,6 @@
 # 网站部署模式
 
-更新时间：2026-09-06
+更新时间：2026-12-07
 
 ## 当前线上结构
 
@@ -8,11 +8,38 @@
 - 服务器：阿里云轻量应用服务器（Ubuntu）
 - Web 服务：Nginx
 - Nginx 网站根目录：`/var/www/brand-portfolio`
+- 根路径 `/`：极简“空内容”页（`index.html`）
+- 作品集路径：`/zuopin/`，由 Nginx alias 指向 `/var/www/brand-portfolio/portfolio/`
+- `portfolio/` 目录保留不移动；旧 `/portfolio/` 地址仍可直接访问，但站内链接已统一改为 `/zuopin/`
 - Git 分支：`main`
 - GitHub 仓库：`https://github.com/kannao-2378/ether.git`
 - 服务器 Git 远程地址：`https://ghfast.top/https://github.com/kannao-2378/ether.git`
 - 2026-09-06 检查时线上提交：`8846816`
 - 2026-09-06 检查时服务器工作区干净，`HEAD`、`origin/main` 一致。
+
+## Nginx 路由配置
+
+作品集目录保持 `portfolio/` 不移动，通过 alias 暴露为 `/zuopin/`。在站点 server 块中加入：
+
+```nginx
+location = /zuopin {
+    return 301 /zuopin/;
+}
+
+location ^~ /zuopin/ {
+    alias /var/www/brand-portfolio/portfolio/;
+    index index.html;
+}
+```
+
+修改后先在服务器检查并重新加载：
+
+```bash
+sudo nginx -t
+sudo systemctl reload nginx
+```
+
+部署时需与代码更新同时完成：如果先上线根路径的新 `index.html` 而 Nginx 还没配置 `/zuopin/`，作品集会暂时 404。
 
 ## 发布流程
 
@@ -48,7 +75,7 @@
 - `/kan/admin/`
 - `/news/admin/`
 - `/stocks/admin/`
-- `/portfolio/admin/`
+- `/zuopin/admin/`
 - `/writing/admin/`
 - `/apps/admin/`
 

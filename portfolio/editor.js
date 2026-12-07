@@ -2,7 +2,7 @@
   "use strict";
   var adminPreview = new URLSearchParams(location.search).get("portfolio-admin") === "1";
   document.body.classList.toggle("portfolio-admin-preview", adminPreview);
-  var root = "/portfolio/";
+  var root = "/zuopin/";
   var relative = location.pathname.indexOf(root) === 0 ? location.pathname.slice(root.length) : "";
   var pageKey = (relative.replace(/\/?index\.html$/, "").replace(/^\/+|\/+$/g, "") || "home").replace(/[^a-zA-Z0-9/_-]+/g, "-").replace(/\//g, "--").slice(0, 120);
   var documentState = { pages: {} };

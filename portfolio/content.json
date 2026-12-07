@@ -103,17 +103,17 @@
         "footer/p": "© 2026 KANN AO"
       },
       "images": {
-        "case-05": "/portfolio/uploads/home--case-05.jpg",
-        "case-06": "/portfolio/uploads/home--case-06.jpg",
-        "case-07": "/portfolio/uploads/home--case-07.jpg",
-        "case-08": "/portfolio/uploads/home--case-08.jpg",
-        "case-09": "/portfolio/uploads/home--case-09.jpg",
-        "case-10": "/portfolio/uploads/home--case-10.jpg",
-        "case-11": "/portfolio/uploads/home--case-11.jpg",
-        "case-13": "/portfolio/uploads/home--case-13.jpg",
-        "case-12": "/portfolio/uploads/home--case-12.jpg",
-        "poster": "/portfolio/uploads/home--poster-v2.jpg",
-        "portrait": "/portfolio/uploads/home--workplace-visual-v3.png?v=20260907-3"
+        "case-05": "/zuopin/uploads/home--case-05.jpg",
+        "case-06": "/zuopin/uploads/home--case-06.jpg",
+        "case-07": "/zuopin/uploads/home--case-07.jpg",
+        "case-08": "/zuopin/uploads/home--case-08.jpg",
+        "case-09": "/zuopin/uploads/home--case-09.jpg",
+        "case-10": "/zuopin/uploads/home--case-10.jpg",
+        "case-11": "/zuopin/uploads/home--case-11.jpg",
+        "case-13": "/zuopin/uploads/home--case-13.jpg",
+        "case-12": "/zuopin/uploads/home--case-12.jpg",
+        "poster": "/zuopin/uploads/home--poster-v2.jpg",
+        "portrait": "/zuopin/uploads/home--workplace-visual-v3.png?v=20260907-3"
       }
     }
   }

@@ -124,6 +124,14 @@ class PortfolioHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(ROOT), **kwargs)
 
+    def translate_path(self, path: str) -> str:
+        # Production serves the portfolio directory at /zuopin/ through an
+        # Nginx alias. Mirror that route locally without moving the directory.
+        route = urlparse(path).path
+        if route == "/zuopin" or route.startswith("/zuopin/"):
+            path = "/portfolio" + route[len("/zuopin"):]
+        return super().translate_path(path)
+
     def send_json(self, payload: object, status: HTTPStatus = HTTPStatus.OK, cookie: str | None = None) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
@@ -399,7 +407,7 @@ class PortfolioHandler(SimpleHTTPRequestHandler):
                 str(key): value[:300]
                 for key, value in images.items()
                 if SLOT_RE.fullmatch(str(key)) and isinstance(value, str)
-                and value.startswith("/portfolio/uploads/")
+                and value.startswith("/zuopin/uploads/")
             }
             clean_pages[str(page_key)] = {"texts": clean_texts, "images": clean_images}
 
@@ -433,7 +441,7 @@ class PortfolioHandler(SimpleHTTPRequestHandler):
 
         target = UPLOAD_DIR / (file_stem + extension)
         atomic_write(target, body)
-        self.send_json({"ok": True, "url": "/portfolio/uploads/" + target.name})
+        self.send_json({"ok": True, "url": "/zuopin/uploads/" + target.name})
 
     def end_headers(self) -> None:
         self.send_header("X-Content-Type-Options", "nosniff")
