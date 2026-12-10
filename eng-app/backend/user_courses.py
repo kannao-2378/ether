@@ -240,6 +240,8 @@ QUEUE_INNER_RELAXED=QUEUE_INNER.replace(' AND s.repeat_after_no<=:n','')
 # 历史 fuzzy 行仍看 fuzzy_today>1；2026-12-10 起「模糊」写为 relearning + 未来到期日，走 due_day>今天。
 EXIT_SQL="s.seen_day=:d AND ((s.status='fuzzy' AND s.fuzzy_today>1) OR (s.status<>'fuzzy' AND s.due_day IS NOT NULL AND s.due_day>:d))"
 HISTORY_SQL="EXISTS(SELECT 1 FROM user_learning_events e WHERE e.item_id=s.item_id AND e.day<:d)"
+# 「已复习」排除当天点过「模糊」的条目：模糊仍按 EXIT_SQL 改期离场，但不计入已复习。
+FUZZY_TODAY_SQL="EXISTS(SELECT 1 FROM user_learning_events f WHERE f.item_id=s.item_id AND f.day=:d AND f.confidence='fuzzy')"
 # 待复习：今天以前就学过、今天到期/已逾期/今天已碰过，且还没离场。
 REVIEW_PENDING_SQL=f"s.status NOT IN ('new','done') AND {HISTORY_SQL} AND NOT ({EXIT_SQL}) AND (s.due_day IS NULL OR s.due_day<=:d OR s.seen_day=:d)"
 # 逾期积压：到期日早于今天、还没离场。
@@ -251,7 +253,7 @@ def day_exits(c,day):
  """按“离场”统计今天：已复习=以前学过且今天离场；已新学=今天引入且今天离场；
  待复习=今天未离场的复习条目（含一次没碰和评过没离场），逾期积压另算。"""
  row=c.execute(text(f"""SELECT
-   SUM(CASE WHEN {HISTORY_SQL} AND {EXIT_SQL} THEN 1 ELSE 0 END) review_done,
+   SUM(CASE WHEN {HISTORY_SQL} AND {EXIT_SQL} AND NOT ({FUZZY_TODAY_SQL}) THEN 1 ELSE 0 END) review_done,
    SUM(CASE WHEN NOT ({HISTORY_SQL}) AND {EXIT_SQL} THEN 1 ELSE 0 END) new_done,
    SUM(CASE WHEN {REVIEW_PENDING_SQL} THEN 1 ELSE 0 END) review,
    SUM(CASE WHEN {OVERDUE_SQL} THEN 1 ELSE 0 END) overdue,
