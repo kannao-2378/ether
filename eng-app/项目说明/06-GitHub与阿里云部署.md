@@ -897,3 +897,14 @@ curl -f http://127.0.0.1:8010/api/health
 - 另用隔离库副本直接调用部署后的 `_user_course_question` 复核：g1p10 返回 prompt「我的老师在城里上班，我的朋友在学校读书。」、`details.title`「谓语唯一：一个简单句只留一个核心谓语」、例句 `{en,zh}`、`common_errors`「英文错句 —— 中文说明」；g13p10 返回 prompt「我每天早上花一个小时读英语。」、`group_title`「spend time / money doing：花时间、花钱做某事」、`title` 为中文说明。
 - 未覆盖：未在已登录线上浏览器逐条点开 30 张卡；未跑仓库测试；未推 Git；未改 `portfolio/index.html`。
 
+十、必背句文本替换修复与「已复习」排除模糊（2026-12-10）
+
+- 根因：2026-11-22 的句子改写更新了 `user_course_items` 与线上课程资源，但没有同步 `user_courses.source_json`/`user_course_groups.payload`，也没有处理 `user_learning_state`/`user_learning_events`；28 条必背句 item 文本与课程源不一致，其中 5 条有学习记录，旧句进度被同一 item_id 的新句继承。
+- 数据修复：线上停服后以备份为基准执行单一事务。28 条必背句以当前 item 文本回写 `source_json` 与 `group payload`，三处 60 句逐条一致；5 条有学习记录的句子把旧状态和 31 条旧事件归档到 `user_course_sentence_rewrite_archive`/`user_learning_events_archive`，状态重置为 `new`（`due_day`/`seen_day` 为 NULL、计数 0），旧事件可查但不计入新句进度；其余 23 条只做文本对齐。690 条 item 未变，除这 5 条外的 685 条 state 逐行未变。
+- 归档查询：`SELECT item_id,old_prompt,old_answer,new_prompt,new_answer FROM user_course_sentence_rewrite_archive;`；`SELECT item_id,day,confidence,created_at FROM user_learning_events_archive WHERE item_id='...' ORDER BY created_at;`。
+- 代码：`day_exits()` 的 `review_done` 增加 `NOT FUZZY_TODAY_SQL`，当天点过「模糊」的条目仍按 `_next_state` 改期离场，但不计入「已复习」；`today_done` 仍为当天自评事件数。提交 `1352ed2`；线上 `user_courses.py` sha256 `ac78c429a1e8540728ef4e301752c77cf851ddea9e6eadca8c22d1666c6d00e1`，旧文件回滚副本 `/opt/pels/.before-fuzzy-review-count-20261210-2135/user_courses.py`（sha256 `26fc505f...`）。
+- 备份：`/var/lib/pels/manual-before-sentence-reset-20261210-213042.db`（118,337,536 B，600，`integrity_check=ok`，sha256 `a687a8e1604380a5c9ec716c5878204eb3e5dbcbf85db059f343be7309ffd84c`）；21:23 的另一份备份同哈希。
+- 部署：`systemctl stop pels-english` → 一致性备份 → 单事务改库 → 安装 `user_courses.py` → `systemctl start pels-english`。服务 active；本机 `api/health` 200；公网 `/eng/` 200、`/eng/api/health` 200、未登录 `/eng/api/profile` 401。
+- 验证：活动事件 691→660，归档 5 条/31 事件；5 条 state 全部为 `new`、活动事件 0；60 条必背句 item/source/group 三处一致；修复前数据上 `day_exits.review_done` 1→0，修复后线上 `review_done=0`、`today_done=2`（12-10 fuzzy 事件已归档）；`review=96`、`overdue=94`、`new_backlog=588`、`unlearned=588`。
+- Git：代码提交 `1352ed2`；项目说明随后提交并推送。未在已登录线上浏览器逐条点开 30 组；未跑仓库全量测试；未改 `portfolio/index.html`。
+
