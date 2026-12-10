@@ -62,7 +62,7 @@ group_usage：辅助使用证据。
 group_active_slots：最多12组的活动池。
 group_install / group_migrations：结构版本及一次性迁移标记。
 
-/api/next正常模式走分组协调器；测试模式阶段预览仍保留原逐项预览逻辑，不用于证明正式组额度。/api/answers、/api/feedback在同一事务更新具体项状态和派生组状态。/api/dashboard及/plan提供新学构成，完整项列表仍只在初次/重连读取，统计更新不锁输入。
+/api/next正常模式走分组协调器；测试模式阶段预览仍保留原逐项预览逻辑，不用于证明正式组额度。/api/answers 在同一事务更新具体项状态和派生组状态。/api/dashboard及/plan提供新学构成，完整项列表仍只在初次/重连读取，统计更新不锁输入。
 
 ## 8. 兼容与发布
 

@@ -115,7 +115,7 @@ def rebuild(c, kid, incremental=False):
       VALUES (:k,:s,:d,:g,:v) ON CONFLICT(knowledge_id) DO UPDATE SET due_sequence=:s,due_at=:d,gap=:g,version=:v'''),dict(k=kid,s=target,d=due,g=gap,v=6 if time_queue_enabled() else 5))
     c.execute(text('''UPDATE progress SET attempts=:a,correct=:c,streak=:s,level=:l,interval_days=:i,due_at=:d,last_at=:t WHERE knowledge_id=:k'''),dict(k=kid,a=attempts+len(rows),c=correct+sum(a['correct'] for a in rows),s=streak,l=level,i=interval,d=due,t=last.isoformat()))
 
-def select_next(c, stamp, review_limit=30, new_limit=10, test_stage=None,active_course='all',exclude_context=False):
+def select_next(c, stamp, review_limit=50, new_limit=50, test_stage=None,active_course='all',exclude_context=False):
     """Retrieve one candidate in SQL, never materialize the entire curriculum."""
     if test_stage==4:
         # Preview each context before repeating one; production review rules stay intact.

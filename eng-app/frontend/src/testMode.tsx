@@ -4,7 +4,7 @@ import {apiUrl,csrfHeaders,isPrivateMode} from './apiBase';
 export const isTestMode=()=>!isPrivateMode()&&sessionStorage.getItem('learning-test')==='1';
 // Study actions only change study-domain data; dictionary/settings caches survive them.
 const STUDY_DOMAINS=['/api/dashboard','/api/plan','/api/daily-activity','/api/profile'];
-const STUDY_POSTS=new Set(['/api/next','/api/answers','/api/feedback','/api/daily-extra','/api/context/new-round']);
+const STUDY_POSTS=new Set(['/api/next','/api/answers','/api/daily-extra','/api/context/new-round']);
 const STUDY_POST_PREFIXES=['/api/introduce/','/api/reveal/','/api/challenge/','/api/test/'];
 export function learningFetch(input:string,init:RequestInit={}){
  const headers=new Headers(init.headers);if(isTestMode())headers.set('X-Learning-Test','1');

@@ -6,18 +6,32 @@ export function hasDesktopInput(){return window.matchMedia('(any-hover: hover) a
 export function useViewport(){
  useEffect(()=>{
   const view=window.visualViewport,root=document.documentElement;
-  let frame=0,trackUntil=0;
+  let frame=0,trackUntil=0,layoutHeight=0;
+  // The keyboard only shrinks the visual viewport. Freeze the layout height while
+  // typing and only accept a new one once the keyboard is gone, so focus/blur
+  // never rewrites the whole screen geometry frame by frame.
+  const measure=()=>{
+   const layout=window.innerHeight||view?.height||0;
+   const visual=view?.height||layout;
+   const typing=Boolean(document.activeElement?.closest('.memo-writing'));
+   const current=Math.max(layout,visual);
+   if(!layoutHeight)layoutHeight=current;
+   else if(!typing&&Math.abs(layout-visual)<40)layoutHeight=current;
+   else layoutHeight=Math.max(layoutHeight,current);
+   return {inset:Math.max(0,layoutHeight-visual),height:layoutHeight};
+  };
   const update=()=>{
    // Safari shrinks the visual viewport, while its CSS layout height stays tall.
    // Pinch zoom should not reflow a screen the user is deliberately zooming into.
    if(view&&Math.abs(view.scale-1)>.05)return;
-   const height=Math.min(view?.height||window.innerHeight,window.innerHeight);
+   const {inset,height}=measure();
    const set=(name:string,value:string)=>{if(root.style.getPropertyValue(name)!==value)root.style.setProperty(name,value);};
    set('--app-height',`${height}px`);
-   set('--app-top',`${Math.max(0,view?.offsetTop||0)}px`);
-   set('--keyboard-inset',`${Math.max(0,window.innerHeight-height)}px`);
+   // Never pin the fixed shell to visualViewport.offsetTop: iOS changes it during
+   // the keyboard animation, which translates the entire page up and back down.
+   set('--app-top','0px');
+   set('--keyboard-inset',`${inset}px`);
    root.dataset.viewportCompact=height<=560?'true':'false';
-   const inset=window.innerHeight-height;
    // Blur precedes the iOS keyboard closing animation. Keep the dock inset until
    // the viewport actually expands, rather than jumping as focus leaves input.
    root.dataset.keyboardOpen=inset>120||root.dataset.keyboardOpen==='true'&&inset>40||document.activeElement?.matches('.memo-writing input')&&height<=560?'true':'false';
@@ -32,8 +46,10 @@ export function useViewport(){
   // Sample throughout the native animation, including Safari updates which do
   // not emit a resize event. This is a tracking window, not a delayed update.
   const trackKeyboard=()=>{trackUntil=performance.now()+1100;schedule();};
+  const reset=()=>{layoutHeight=0;schedule();};
   update();view?.addEventListener('resize',schedule);view?.addEventListener('scroll',schedule);window.addEventListener('resize',schedule);
+  window.addEventListener('orientationchange',reset);
   document.addEventListener('focusin',trackKeyboard);document.addEventListener('focusout',trackKeyboard);
-  return()=>{cancelAnimationFrame(frame);view?.removeEventListener('resize',schedule);view?.removeEventListener('scroll',schedule);window.removeEventListener('resize',schedule);document.removeEventListener('focusin',trackKeyboard);document.removeEventListener('focusout',trackKeyboard);delete root.dataset.viewportCompact;delete root.dataset.keyboardOpen;};
+  return()=>{cancelAnimationFrame(frame);view?.removeEventListener('resize',schedule);view?.removeEventListener('scroll',schedule);window.removeEventListener('resize',schedule);window.removeEventListener('orientationchange',reset);document.removeEventListener('focusin',trackKeyboard);document.removeEventListener('focusout',trackKeyboard);delete root.dataset.viewportCompact;delete root.dataset.keyboardOpen;};
  },[]);
 }

@@ -73,7 +73,8 @@ class _SwrScopeMiddleware:
     Runs inside database_mode, so testing mode is already routed here; test-mode
     requests skip SWR entirely because a background refresh thread would compute
     against the real database. Pure ASGI middleware keeps the contextvar visible
-    to sync endpoints.
+    to sync endpoints. Every request also marks "foreground activity" so
+    background rehearsals yield SQLite's single writer lock to user actions.
     """
     def __init__(self,app):self.app=app
     async def __call__(self,scope,receive,send):
@@ -130,6 +131,9 @@ def device_pronunciation(text_value: str):
     # Do not expose an arbitrary public text-to-speech service.
     with engine.connect() as c:
         known=c.execute(text('SELECT 1 FROM knowledge WHERE answer=:value OR example=:value LIMIT 1'),dict(value=text_value)).first()
+        # Course items live in their own tables; sentences and transfer cases
+        # were rejected here even though they are exactly what the learner sees.
+        if not known:known=c.execute(text('SELECT 1 FROM user_course_items i WHERE i.answer=:value OR EXISTS(SELECT 1 FROM json_each(i.accepted_answers) j WHERE j.value=:value) LIMIT 1'),dict(value=text_value)).first()
     if not known:raise HTTPException(400,'只能播放课程中已有的英文内容')
     try:path=device_audio.get_audio(text_value,DATA/'audio/device-us')
     except ValueError as e:raise HTTPException(503,str(e))
@@ -431,6 +435,8 @@ def curriculum_unit(unit_id: str,page: int=1):
 @app.get('/api/knowledge/{kid}')
 def knowledge_content(kid: str, visible: bool=False):
     with engine.begin() as c:
+        course=c.execute(text("SELECT i.*,COALESCE(s.status,'new') AS status FROM user_course_items i LEFT JOIN user_learning_state s ON s.item_id=i.id WHERE i.id=:k"),dict(k=kid)).mappings().first()
+        if course:return _user_course_question(c,course)['knowledge']
         row=c.execute(text('SELECT * FROM knowledge WHERE id=:k'),dict(k=kid)).mappings().first()
         if not row:raise HTTPException(404,'知识内容不存在')
         details=content.details(c,kid)
@@ -582,10 +588,44 @@ def lesson_answer(body: LessonAnswer):
         c.execute(text("INSERT INTO lesson_attempts VALUES(:id,'want-01',:s,:a,:c,:h,:t)"),dict(id=body.id,s=body.step,a=body.answer,c=int(correct),h=int(body.hinted),t=now().isoformat()))
         return dict(correct=correct,explanation=question['explanation'],state=lesson.state(c,text))
 
+@app.get('/api/theme-init.js')
+def theme_init_script():
+    # Runs synchronously in <head> before the app paints, so a saved theme is
+    # applied on the first frame even on a brand-new browser profile.
+    import json as _json
+    with engine.connect() as c:
+        raw=c.execute(text("SELECT value FROM app_settings WHERE key='interface-theme'")).scalar()
+    try: pref=_json.loads(raw) if raw else 'system'
+    except Exception: pref='system'
+    if pref not in ('light','dark','system'): pref='system'
+    script = """(function(){
+ var key='pels-theme-preference',server=__PREF__;
+ var current=(server==='light'||server==='dark'||server==='system')?server:'system';
+ window.PELS_SERVER_THEME=current;
+ function apply(preference){
+  current=(['light','dark','system'].indexOf(preference)>=0)?preference:'system';
+  var dark=current==='dark'||current==='system'&&matchMedia('(prefers-color-scheme: dark)').matches;
+  var root=document.documentElement,chrome=dark?'#202223':'#f3f5f5';
+  root.dataset.theme=dark?'dark':'light';
+  root.style.colorScheme=dark?'dark':'light';
+  root.style.backgroundColor=chrome;
+  root.style.setProperty('--app-chrome-bg',chrome);
+  var meta=document.querySelector('meta[name="theme-color"]');if(meta)meta.setAttribute('content',chrome);
+  var apple=document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');if(apple)apple.setAttribute('content',dark?'black':'default');
+  try{localStorage.setItem(key,current);}catch(_){}
+ }
+ window.PELSTheme={read:function(){return current;},apply:apply};
+ apply(current);
+}());"""
+    return Response(script.replace('__PREF__',_json.dumps(pref)),media_type='application/javascript',headers={'Cache-Control':'no-store'})
+
 @app.get('/api/settings')
 def get_settings():
     import json
-    values={'interface-theme':'system','speech-auto':True,'speech-rate':0.85,'speech-voice':'','speech-source':'oxford','daily-review-limit':30,'daily-new-limit':10,'active-course':'all'}
+    values={'interface-theme':'system','speech-auto':True,'speech-rate':0.85,'speech-voice':'','speech-source':'oxford','daily-review-limit':50,'daily-new-limit':50,'active-course':'all',
+            'fuzzy-repeat-min':2,'fuzzy-repeat-max':4,'fuzzy-review-days':1,'relearn-review-days':1,
+            'review-gaps-remember':'2,5,10,30,90,120','review-gaps-transfer':'10,30,60,90,120','rotation-window':12,
+            'same-day-exit-remember':2,'same-day-exit-fuzzy':10,'same-day-exit-familiar':1}
     values['keybindings']=dict(clear='1',hard='2',forgot='3',familiar='4',peek='Control',audio='Enter',submit='Enter',contextAudio='Alt+Enter')
     with engine.connect() as c:
         for key,value in c.execute(text('SELECT key,value FROM app_settings')):
@@ -632,6 +672,26 @@ def save_settings(values: dict):
     for key,value in values.items():
         if key=='speech-source':
             if value not in ('oxford','windows'):raise HTTPException(422,'朗读音源无效')
+            continue
+        if key in ('review-gaps-remember','review-gaps-transfer'):
+            if not isinstance(value,str) or len(value)>80:raise HTTPException(422,'复习间隔要写成逗号分隔的正整数，例如 2,5,10')
+            try: gaps=[int(part.strip()) for part in value.split(',')]
+            except ValueError:raise HTTPException(422,'复习间隔只能是逗号分隔的正整数')
+            if not 1<=len(gaps)<=12 or any(gap<1 or gap>3650 for gap in gaps):raise HTTPException(422,'复习间隔需 1–12 个数，每个在 1–3650 天之间')
+            if any(later<=earlier for earlier,later in zip(gaps,gaps[1:])):raise HTTPException(422,'复习间隔必须严格递增')
+            continue
+        if key in ('fuzzy-repeat-min','fuzzy-repeat-max'):
+            if type(value) is not int or not 0<=value<=60:raise HTTPException(422,'当天重练间隔需为 0–60 的整数')
+            continue
+        if key in ('fuzzy-review-days','relearn-review-days'):
+            if type(value) is not int or not 1<=value<=60:raise HTTPException(422,'复习天数需为 1–60 的整数')
+            continue
+        if key in ('same-day-exit-remember','same-day-exit-fuzzy','same-day-exit-familiar'):
+            high=10 if key=='same-day-exit-fuzzy' else 3
+            if type(value) is not int or not 1<=value<=high:raise HTTPException(422,f'当天离场次数需为 1–{high} 的整数')
+            continue
+        if key=='rotation-window':
+            if type(value) is not int or not 0<=value<=100:raise HTTPException(422,'轮播窗口需为 0–100 的整数，0 表示不限制')
             continue
         if key=='active-course':
             if not testing.get() and os.environ.get('PELS_MAINLINE_ENABLED')=='1' and value!='general-mainline':raise HTTPException(422,'正式学习仅使用通用英语主线')
@@ -799,6 +859,69 @@ def next_question(allow_repeat: bool=False):
 class UserCourseImport(BaseModel):
     course: dict
 
+def _user_course_question(c,row):
+    payload=json.loads(row['payload'])
+    kind=row['item_type']
+    def clean(value):return value.strip() if isinstance(value,str) and value.strip() else None
+    if kind=='word':
+        # The authored course uses english/chinese keys for collocations and
+        # {part,value} for word_root parts; rows imported before that mapping
+        # shipped still carry the old shapes, so read both.
+        word=payload.get('word',{})
+        examples=[{'en':x.get('en',''),'zh':x.get('zh','')} for x in word.get('examples') or [] if isinstance(x,dict)]
+        part_labels={'root':'词根','meaning':'含义','prefix':'前缀','suffix':'后缀','formation_note':'构词说明'}
+        roots=[]
+        for x in word.get('root_affixes') or []:
+            if not isinstance(x,dict):continue
+            value=clean(x.get('value')) or clean(x.get('meaning'))
+            if not value:continue
+            label=part_labels.get(str(x.get('part') or '')) or clean(x.get('form'))
+            roots.append(f'{label}：{value}' if label else value)
+        forms=[]
+        for x in word.get('word_forms') or []:
+            if not isinstance(x,dict):continue
+            form=clean(x.get('form'))
+            if not form:continue
+            detail=' · '.join(p for p in (clean(x.get('part_of_speech')),clean(x.get('chinese'))) if p)
+            forms.append(f'{form}（{detail}）' if detail else form)
+        extensions=[]
+        for x in word.get('collocations') or []:
+            if not isinstance(x,dict):continue
+            en=clean(x.get('en')) or clean(x.get('english'))
+            zh=clean(x.get('zh')) or clean(x.get('chinese')) or clean(x.get('meaning'))
+            if en or zh:extensions.append({'en':en or '','zh':zh,'note':clean(x.get('note')) or ''})
+        details={'entry_type':'word','pos':word.get('part_of_speech'),'ipa_us':word.get('ipa_us'),'ipa_uk':word.get('ipa_uk'),'syllables':' · '.join(word.get('syllables') or []),'stress':word.get('stress'),'usage':None,'mnemonic':clean(word.get('mnemonic')),'note':clean(word.get('review_note')),'roots':'；'.join(roots),'forms':forms,'extensions':extensions,'examples':examples}
+    elif kind=='focus':
+        target=payload.get('target',{})
+        example=target.get('correct_example_en') or row['answer']
+        material=[m.strip() for m in (target.get('required_material') or []) if isinstance(m,str) and m.strip()]
+        mistake=target.get('common_mistake_en')
+        if mistake and clean(target.get('common_mistake_zh')):mistake=f'{mistake} —— {target["common_mistake_zh"].strip()}'
+        details={'entry_type':target.get('type','rule'),'title':clean(target.get('chinese')),'use_when':target.get('when_to_use'),'structure':target.get('structure') or target.get('en'),'usage':target.get('rule') or target.get('explanation'),'required_material':material,'knowledge_points':[target.get('correction')] if target.get('correction') else [],'common_errors':[mistake] if mistake else [],'examples':[{'en':example,'zh':target.get('correct_example_zh') or ''}]}
+    else:
+        details={'entry_type':'sentence','examples':[{'en':row['answer'],'zh':row['prompt']}],'usage':clean(payload.get('review_note'))}
+    accepted=json.loads(row['accepted_answers'])
+    answer_shapes=[]
+    for answer in accepted:
+        stripped=re.sub(r'[.!?。！？]+$','',answer.strip())
+        answer_shapes.append([len(x) for x in stripped.split()])
+    first_shape=answer_shapes[0] if answer_shapes else [len(row['answer'])]
+    group_row=c.execute(text('SELECT payload FROM user_course_groups WHERE id=:id'),dict(id=row['group_id'])).first()
+    group_title=json.loads(group_row[0]).get('group_title','') if group_row else ''
+    return {'kind':'learn' if row['status']=='new' else 'recall','id':row['id'],'item_id':row['id'],'question_id':row['id'],'prompt':row['prompt'],'answer':row['answer'],'accepted_answers_en':accepted,'answer_length':len(re.sub(r'\s+',' ',row['answer']).strip()),'word_lengths':first_shape,'answer_shapes':answer_shapes,'course_kind':kind,'group_id':row['group_id'],'group':row['group_position']+1,'group_title':group_title,'group_role':'transfer' if kind=='transfer' else 'primary','stage':3 if kind in ('sentence','transfer') else 1,'exercise_mode':'transfer' if kind=='transfer' else 'recall','status':row['status'],'knowledge':{'id':row['id'],'answer':row['answer'],'prompt':row['prompt'],'explanation':details.get('usage'),'details':details}}
+
+class UserCourseIntroduce(BaseModel):
+    item_id: str
+
+class UserCourseCheck(BaseModel):
+    question_id: str
+    answer: str
+
+class UserCourseFeedback(BaseModel):
+    item_id: str
+    answer: str
+    confidence: str
+
 @app.post('/api/user-courses/import')
 def import_user_course(body: UserCourseImport):
     with engine.begin() as c:
@@ -812,24 +935,119 @@ def list_user_courses():
     with engine.connect() as c:
         return [dict(r) for r in c.execute(text("SELECT c.id,c.title,c.created_at,COUNT(DISTINCT g.id) groups,COUNT(DISTINCT i.id) items FROM user_courses c LEFT JOIN user_course_groups g ON g.course_id=c.id LEFT JOIN user_course_items i ON i.course_id=c.id GROUP BY c.id ORDER BY c.created_at DESC")).mappings()]
 
+def _user_course_queue_tail(c,stamp,settings):
+    """next_item 拿不到卡时的统一兜底：复习池非空就返回“排队中”，绝不冒充“今日已完成”。"""
+    waiting=user_courses.waiting_state(c,stamp,settings['daily-review-limit'],settings['daily-new-limit'],settings.get('rotation-window'))
+    if waiting:return dict(kind='waiting',**waiting)
+    return dict(kind='done',reason='course-queue-complete',message='今天的自定课程内容已完成；未完成项会继续保留。')
+
 @app.get('/api/user-courses/summary')
 def user_course_summary():
     day=user_courses.local_day(now()).isoformat()
     with engine.connect() as c:
         states=c.execute(text('SELECT status,COUNT(*) n FROM user_learning_state GROUP BY status')).mappings().all()
         total=c.execute(text('SELECT COUNT(*) FROM user_course_items')).scalar() or 0
-        due=c.execute(text('SELECT COUNT(*) FROM user_learning_state WHERE status!=\'done\' AND (due_day IS NULL OR due_day<=:d)'),dict(d=day)).scalar() or 0
-        overdue=c.execute(text('SELECT COUNT(*) FROM user_learning_state WHERE due_day<:d'),dict(d=day)).scalar() or 0
+        unlearned=c.execute(text("SELECT COUNT(*) FROM user_learning_state WHERE status='new'")).scalar() or 0
+        # 统计口径统一按“离场”：已复习/已新学都是今天离场的条目；
+        # 待复习是今天没离场的复习条目（含一次没碰和评过没离场），逾期积压另列。
+        settings=study_settings(c)
+        review_limit=settings['daily-review-limit'];new_limit=settings['daily-new-limit']
+        # 工具栏与取题队列共用 queue_stats，保证“显示多少”和“发得出来什么”同一判定。
+        queue=user_courses.queue_stats(c,now(),review_limit,new_limit,settings.get('rotation-window'))
+        review_done=queue['review_done'];new_done=queue['new_done']
+        review_remaining=queue['review']
+        # 新学只受今日新学额度限制，与复习额度互不占用；复习没做完也照常显示。
+        new_remaining=queue['new']
+        new_pending=queue['new']
+        # 计划页的待复习清单与 queue_stats 同一口径，逾期单独计数。
+        due=queue['review'];overdue=queue['overdue']
         courses=c.execute(text('SELECT id,title,created_at FROM user_courses ORDER BY created_at')).mappings().all()
+        # 待复习清单：与待复习计数同一口径，给出具体条目、英文、状态、到期日和组序，最多 50 条。
+        due_items=[dict(r) for r in c.execute(text(f"""SELECT s.item_id,i.answer,i.item_type,s.status,s.due_day,i.group_position
+          FROM user_learning_state s JOIN user_course_items i ON i.id=s.item_id
+          WHERE {user_courses.REVIEW_PENDING_SQL}
+          ORDER BY s.due_day,i.group_position,i.item_position LIMIT 50"""),dict(d=day)).mappings()]
+        # 未学总量的真实构成，别再拿全部未学冒充“独立单词”。
+        new_by_type={r['item_type']:int(r['n']) for r in c.execute(text("SELECT i.item_type,COUNT(*) n FROM user_learning_state s JOIN user_course_items i ON i.id=s.item_id WHERE s.status='new' GROUP BY i.item_type")).mappings()}
+        # 新学明细：与待新学口径一致（今天引入未离场或尚未引入），最多 50 条。
+        new_items=[dict(r) for r in c.execute(text(f"""SELECT s.item_id,i.item_type,i.prompt,i.answer,i.group_position
+          FROM user_learning_state s JOIN user_course_items i ON i.id=s.item_id JOIN user_courses u ON u.id=i.course_id
+          WHERE {user_courses.NEW_BACKLOG_SQL} ORDER BY u.created_at,i.group_position,i.item_position LIMIT 50"""),dict(d=day)).mappings()]
         today=c.execute(text('SELECT COUNT(*) FROM user_learning_events WHERE day=:d'),dict(d=day)).scalar() or 0
-    return dict(day=day,total=total,due=due,overdue=overdue,today_done=today,courses=[dict(x) for x in courses],states={r['status']:r['n'] for r in states})
+    return dict(day=day,total=total,unlearned=unlearned,review_done=review_done,review_limit=review_limit,new_done=new_done,new_limit=new_limit,due=due,overdue=overdue,due_items=due_items,today_done=today,courses=[dict(x) for x in courses],states={r['status']:r['n'] for r in states},new_by_type=new_by_type,new_items=new_items,review_remaining=review_remaining,new_remaining=new_remaining,new_pending=new_pending,remaining_total=unlearned,window_count=queue['window_count'],window=queue['window'],window_full=queue['full'])
 
 @app.get('/api/user-courses/next')
-def user_course_next():
+def user_course_next(skip:str=''):
+    stamp=now();settings=study_settings()
+    # skip 供前端预取后续卡片：只读查询，不引入、不写状态、不改队列顺序。
+    ids=[x.strip() for x in skip.split(',') if x.strip()][:20]
     with engine.connect() as c:
-        row=user_courses.next_item(c,now())
-        if not row:return dict(kind='done',message='今天的自定课程内容已完成；未完成项会继续保留。')
-        return dict(kind=row['item_type'],item_id=row['id'],group=row['group_position']+1,position=row['item_position']+1,prompt=row['prompt'],status=row['status'])
+        row=user_courses.next_item(c,stamp,settings['daily-review-limit'],settings['daily-new-limit'],settings.get('rotation-window'),ids)
+        if not row:return _user_course_queue_tail(c,stamp,settings)
+        return _user_course_question(c,row)
+
+@app.post('/api/user-courses/introduce')
+def introduce_user_course(body:UserCourseIntroduce):
+    with engine.begin() as c:
+        settings=study_settings(c)
+        try:user_courses.introduce(c,body.item_id,now(),user_courses.review_plan(settings))
+        except ValueError as e:raise HTTPException(404,str(e))
+        row=user_courses.next_item(c,now(),settings['daily-review-limit'],settings['daily-new-limit'],settings.get('rotation-window'))
+        nxt=_user_course_question(c,row) if row else _user_course_queue_tail(c,now(),settings)
+    response_cache.bump('plan','dashboard')
+    return dict(saved=True,next=nxt)
+
+@app.get('/api/user-courses/item/{item_id}')
+def get_user_course_item(item_id:str):
+    with engine.connect() as c:
+        row=c.execute(text('SELECT i.*,s.status FROM user_course_items i JOIN user_learning_state s ON s.item_id=i.id WHERE i.id=:id'),dict(id=item_id)).mappings().first()
+        if not row:raise HTTPException(404,'学习内容不存在')
+        return _user_course_question(c,row)['knowledge']
+
+@app.post('/api/user-courses/check')
+def check_user_course(body: UserCourseCheck):
+    with engine.connect() as c:
+        row=c.execute(text('SELECT answer,accepted_answers FROM user_course_items WHERE id=:id'),dict(id=body.question_id)).mappings().first()
+        if not row:raise HTTPException(404,'学习内容不存在')
+        correct=user_courses.normalize_answer(body.answer) in {user_courses.normalize_answer(x) for x in json.loads(row['accepted_answers'])}
+        return dict(correct=correct,answer=row['answer'],notices=[])
+
+@app.post('/api/user-courses/feedback')
+def feedback_user_course(body: UserCourseFeedback):
+    with engine.begin() as c:
+        settings=study_settings(c)
+        row=c.execute(text('SELECT item_type FROM user_course_items WHERE id=:id'),dict(id=body.item_id)).first()
+        if not row:raise HTTPException(404,'学习内容不存在')
+        allowed=('fuzzy','remember','familiar') if row[0]=='word' else ('fuzzy','remember','transfer')
+        if body.confidence not in allowed:raise HTTPException(400,'自评选项无效')
+        try:result=user_courses.submit(c,body.item_id,body.answer,body.confidence,now(),user_courses.review_plan(settings))
+        except ValueError as e:raise HTTPException(400,str(e))
+        nxt=user_courses.next_item(c,now(),settings['daily-review-limit'],settings['daily-new-limit'],settings.get('rotation-window'))
+        next_question=_user_course_question(c,nxt) if nxt else _user_course_queue_tail(c,now(),settings)
+    response_cache.bump('plan','dashboard')
+    return dict(saved=True,**result,next=next_question)
+
+@app.get('/api/user-courses/history/{item_id}')
+def user_course_history(item_id:str):
+    with engine.connect() as c:
+        item=c.execute(text('SELECT created_at FROM user_courses WHERE id=(SELECT course_id FROM user_course_items WHERE id=:id)'),dict(id=item_id)).first()
+        if not item:raise HTTPException(404,'学习内容不存在')
+        events=c.execute(text('SELECT day,confidence,created_at FROM user_learning_events WHERE item_id=:id ORDER BY created_at'),dict(id=item_id)).mappings().all()
+        state=c.execute(text('SELECT status,due_day,interval_index FROM user_learning_state WHERE item_id=:id'),dict(id=item_id)).mappings().first()
+    first=events[0]['created_at'] if events else None
+    last=events[-1]['created_at'] if events else None
+    tags=[]
+    if events:
+        by_day={}
+        for event in events:by_day[event['day']]=event
+        days=sorted(by_day)[-3:]
+        from datetime import date
+        start=date.fromisoformat(events[0]['day'])
+        for day in days:
+            e=by_day[day]
+            tags.append(dict(day=(date.fromisoformat(day)-start).days+1,confidence=e['confidence'],time=e['created_at']))
+    due=state['due_day'] if state else None
+    return dict(first=first,last=last,count=len(events),tags=tags,plan=f"{state['status']} · 间隔第{state['interval_index']}阶" if state else 'new',due_at=due,group_plan=None,group_due_at=None,transfer_pending=False)
 
 @app.get('/api/user-courses/reveal/{item_id}')
 def user_course_reveal(item_id:str):
@@ -846,18 +1064,37 @@ class UserCourseAnswer(BaseModel):
 @app.post('/api/user-courses/answer')
 def user_course_answer(body: UserCourseAnswer):
     with engine.begin() as c:
-        try:result=user_courses.submit(c,body.item_id,body.answer,body.confidence,now())
+        settings=study_settings(c)
+        try:result=user_courses.submit(c,body.item_id,body.answer,body.confidence,now(),user_courses.review_plan(settings))
         except ValueError as e:raise HTTPException(400,str(e))
-        nxt=user_courses.next_item(c,now())
+        nxt=user_courses.next_item(c,now(),settings['daily-review-limit'],settings['daily-new-limit'],settings.get('rotation-window'))
+        next_question=_user_course_question(c,nxt) if nxt else _user_course_queue_tail(c,now(),settings)
     response_cache.bump('dictionary','plan','dashboard')
-    return dict(saved=True,**result,next=(dict(kind=nxt['item_type'],item_id=nxt['id'],group=nxt['group_position']+1,prompt=nxt['prompt']) if nxt else None))
+    return dict(saved=True,**result,next=next_question)
+
+class UserCourseOverwrite(BaseModel):
+    item_id:str
+    confidence:str
+
+@app.post('/api/user-courses/overwrite')
+def overwrite_user_course(body: UserCourseOverwrite):
+    with engine.begin() as c:
+        try:result=user_courses.overwrite(c,body.item_id,body.confidence,now(),user_courses.review_plan(study_settings(c)))
+        except ValueError as e:raise HTTPException(400,str(e))
+    response_cache.bump('dictionary','plan','dashboard')
+    return dict(saved=True,**result)
 
 @app.get('/api/user-courses/{course_id}')
 def get_user_course(course_id:str):
     with engine.connect() as c:
         row=c.execute(text('SELECT title,source_json FROM user_courses WHERE id=:id'),dict(id=course_id)).mappings().first()
         if not row:raise HTTPException(404,'课程不存在')
-        return dict(title=row['title'],course=json.loads(row['source_json']))
+        items=c.execute(text("SELECT i.id,i.group_position,i.item_position,i.item_type,i.prompt,i.answer,COALESCE(s.status,'new') AS status,s.last_confidence FROM user_course_items i LEFT JOIN user_learning_state s ON s.item_id=i.id WHERE i.course_id=:id ORDER BY i.group_position,i.item_position"),dict(id=course_id)).mappings().all()
+    rows=[dict(x) for x in items]
+    words=[x for x in rows if x['item_type']=='word']
+    return dict(title=row['title'],course=json.loads(row['source_json']),items=rows,
+                progress=dict(total=len(rows),learned=sum(1 for x in rows if x['status']!='new'),
+                              words_total=len(words),words_learned=sum(1 for x in words if x['status']!='new')))
 
 # Pre-computed 认识 transitions: the client warms this while the learner reads
 # the meaning card, so the real click only applies the deterministic write.
@@ -916,6 +1153,8 @@ def introduce(kid: str):
 @app.post('/api/reveal/{qid}')
 def reveal(qid: str):
     with engine.begin() as c:
+        course=c.execute(text('SELECT answer,accepted_answers FROM user_course_items WHERE id=:q'),dict(q=qid)).mappings().first()
+        if course:return dict(answer=course['answer'],accepted_answers=json.loads(course['accepted_answers']))
         row=c.execute(text('SELECT k.answer,k.explanation FROM questions q JOIN knowledge k ON q.knowledge_id=k.id WHERE q.id=:q'),dict(q=qid)).mappings().first()
         if not row:
             raise HTTPException(404,'题目不存在')
@@ -963,6 +1202,17 @@ class WordCheck(SpellingCheck):
 @app.post('/api/check-word')
 def check_word(body: WordCheck):
     with engine.begin() as c:
+        course=c.execute(text('SELECT accepted_answers FROM user_course_items WHERE id=:q'),dict(q=body.question_id)).first()
+        if course:
+            given=user_courses.normalize_answer(body.answer).split()
+            if len(given)!=body.word_index+1:raise HTTPException(422,'请按顺序填写单词')
+            options=[user_courses.normalize_answer(a).split() for a in json.loads(course[0])]
+            matching=[words for words in options if len(words)>=len(given) and words[:len(given)]==given]
+            pending=not matching and any(len(words)>=len(given) and words[:len(given)-1]==given[:-1] and words[len(given)-1].startswith(given[-1]) for words in options)
+            shapes=[list(map(len,words)) for words in matching] if matching else []
+            complete=any(len(words)==len(given) for words in matching)
+            if complete:c.execute(text('INSERT OR IGNORE INTO spelling_checks VALUES (:id,:q,:a,1,:t)'),dict(id=body.id,q=body.question_id,a=body.answer,t=now().isoformat()))
+            return dict(correct=bool(matching),pending=pending,complete=complete,answer_shapes=shapes)
         row=c.execute(text('SELECT k.* FROM questions q JOIN knowledge k ON k.id=q.knowledge_id WHERE q.id=:q'),dict(q=body.question_id)).mappings().first()
         if not row:raise HTTPException(404,'题目不存在')
         given=transfer.normalize(body.answer).split()
@@ -980,7 +1230,12 @@ class Feedback(BaseModel):
     question_id: str
     confidence: str = Field(pattern='^(clear|hard|forgot)$')
 
-@app.post('/api/feedback')
+# HTTP /api/feedback was removed: no frontend caller remained, and its course-item
+# branch mapped clear→remember / hard→fuzzy / forgot→familiar|transfer, the inverse
+# of the current 1=highest self-rating. Course items now rate only through
+# /api/user-courses/feedback and /api/user-courses/overwrite. The legacy
+# knowledge-item correction below stays as an internal helper because backend
+# tests and the documented review flow still use it.
 def feedback(body: Feedback):
     with engine.begin() as c:
         if not c.execute(text('SELECT id FROM answers WHERE question_id=:q'),dict(q=body.question_id)).first():
@@ -1002,6 +1257,11 @@ def feedback(body: Feedback):
 @app.post('/api/check')
 def check_spelling(body: SpellingCheck):
     with engine.begin() as c:
+        course=c.execute(text('SELECT answer,accepted_answers FROM user_course_items WHERE id=:q'),dict(q=body.question_id)).mappings().first()
+        if course:
+            normalize=lambda value:re.sub(r'\s+',' ',value.strip()).casefold()
+            correct=normalize(body.answer) in {normalize(x) for x in json.loads(course['accepted_answers'])}
+            return dict(correct=correct,answer=course['answer'] if correct else None,analysis='',notices=[])
         row=c.execute(text('SELECT k.*,COALESCE(l.stage,1) AS stage FROM questions q JOIN knowledge k ON k.id=q.knowledge_id LEFT JOIN course_links l ON l.knowledge_id=k.id WHERE q.id=:q'),dict(q=body.question_id)).mappings().first()
         if not row:
             raise HTTPException(404,'题目不存在')
@@ -1071,7 +1331,9 @@ def _rehearse_submission(question_id,answer):
     db=str(engine.url.database)
     with engine.connect() as c:
         for confidence in ('clear','hard','forgot'):
-            # Yield the SQLite writer lock to foreground learner requests.
+            # The knowledge-card fetch that fires right after /api/check is also
+            # a write transaction; yield the writer lock to it instead of making
+            # the card visibly wait behind a rehearsal.
             _wait_foreground_gap()
             tx=c.begin()
             try:

@@ -49,7 +49,7 @@ class PrivateAuth:
   path=request.url.path
   if path.startswith('/api/test') or request.headers.get('X-Learning-Test')=='1':
    return JSONResponse({'detail':'线上环境不开放测试模式'},403)
-  if path=='/api/health' or path in ('/api/auth/status','/api/auth/login'):
+  if path=='/api/health' or path in ('/api/theme-init.js','/api/auth/status','/api/auth/login'):
    if path.endswith('/login') and request.method=='POST' and request.headers.get('origin','').rstrip('/')!=self.origin:
     return JSONResponse({'detail':'登录来源无效'},403)
    return None
