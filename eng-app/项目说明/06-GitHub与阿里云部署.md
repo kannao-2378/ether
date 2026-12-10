@@ -906,5 +906,5 @@ curl -f http://127.0.0.1:8010/api/health
 - 备份：`/var/lib/pels/manual-before-sentence-reset-20261210-213042.db`（118,337,536 B，600，`integrity_check=ok`，sha256 `a687a8e1604380a5c9ec716c5878204eb3e5dbcbf85db059f343be7309ffd84c`）；21:23 的另一份备份同哈希。
 - 部署：`systemctl stop pels-english` → 一致性备份 → 单事务改库 → 安装 `user_courses.py` → `systemctl start pels-english`。服务 active；本机 `api/health` 200；公网 `/eng/` 200、`/eng/api/health` 200、未登录 `/eng/api/profile` 401。
 - 验证：活动事件 691→660，归档 5 条/31 事件；5 条 state 全部为 `new`、活动事件 0；60 条必背句 item/source/group 三处一致；修复前数据上 `day_exits.review_done` 1→0，修复后线上 `review_done=0`、`today_done=2`（12-10 fuzzy 事件已归档）；`review=96`、`overdue=94`、`new_backlog=588`、`unlearned=588`。
-- Git：代码提交 `1352ed2`；项目说明随后提交并推送。未在已登录线上浏览器逐条点开 30 组；未跑仓库全量测试；未改 `portfolio/index.html`。
+- Git：代码提交 `1352ed2`、说明提交 `2dd6220`。推送未完成：本机直连 `github.com` 被网络重置，`ghfast.top` 镜像返回“Invalid username or token”，服务器镜像无推送凭据；线上已部署 `1352ed2` 对应文件，待在有 GitHub 凭据的环境执行 `git push origin main`。未在已登录线上浏览器逐条点开 30 组；未跑仓库全量测试；未改 `portfolio/index.html`。
 
